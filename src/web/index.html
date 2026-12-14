@@ -70,7 +70,7 @@
 
       <div class="console__bar">
         <div class="agent">
-          <button class="agent__avatar" id="introBtn" type="button" title="Watch intro video" aria-label="Watch Ronny's intro video">
+          <button class="agent__avatar" id="introBtn" type="button" data-open-intro title="Watch intro video" aria-label="Watch Ronny's intro video">
             <img src="/media/ronnyk_avatar.jpg" alt="" width="40" height="40">
             <span class="agent__play" aria-hidden="true">
               <svg viewBox="0 0 24 24"><path class="fill" d="M8 5.14v13.72a1 1 0 0 0 1.53.85l11.1-6.86a1 1 0 0 0 0-1.7L9.53 4.29A1 1 0 0 0 8 5.14Z"/></svg>
@@ -82,6 +82,12 @@
           </div>
         </div>
         <div class="console__tools">
+          <button class="chip-btn chip-btn--intro" type="button" data-open-intro aria-label="Watch Ronny's intro video">
+            <span class="chip-btn__play" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path class="fill" d="M8 5.14v13.72a1 1 0 0 0 1.53.85l11.1-6.86a1 1 0 0 0 0-1.7L9.53 4.29A1 1 0 0 0 8 5.14Z"/></svg>
+            </span>
+            <span><span class="intro-label-full">Watch </span>Intro</span>
+          </button>
           <a class="chip-btn chip-btn--resume" href="/resume" download="Ronny_Kraitman_Resume.pdf" aria-label="Download resume">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0-4.5-4.5M12 15l4.5-4.5M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" /></svg>
             <span>Resume</span>
@@ -135,6 +141,23 @@
         Download
       </span>
     </a>
+  </template>
+
+  <template id="tpl-booking-card">
+    <section class="booking-card" aria-label="Schedule an interview with Ronny">
+      <div class="booking-card__header">
+        <span class="booking-card__icon" aria-hidden="true">30m</span>
+        <div class="booking-card__title">
+          <strong>Schedule a 30-min interview</strong>
+          <small class="booking-card__subtitle">Next available slots · email confirmation</small>
+        </div>
+        <button class="booking-card__toggle" type="button" aria-expanded="false">
+          <span>View slots</span>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h13M13 6l6 6-6 6"/></svg>
+        </button>
+      </div>
+      <div class="booking-card__panel" hidden></div>
+    </section>
   </template>
 
   <dialog class="intro-modal" id="introModal" closedby="any" aria-labelledby="introTitle">

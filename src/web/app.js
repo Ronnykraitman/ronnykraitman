@@ -167,6 +167,7 @@
     last: $("#lastLatency"),
     model: $("#modelLabel"),
     resumeTpl: $("#tpl-resume-card"),
+    bookingTpl: $("#tpl-booking-card"),
   };
 
   const userAvatar =
@@ -259,6 +260,9 @@
     col.append(body);
 
     if (msg.tool === "resume") col.append(els.resumeTpl.content.cloneNode(true));
+    if (msg.tool === "booking-open" || msg.tool === "booking-suggest") {
+      col.append(createBookingCard(msg));
+    }
     if (msg.meta) {
       const meta = document.createElement("div");
       meta.className = "msg__meta";
@@ -277,6 +281,401 @@
     else if (state.suggestions?.length) renderSuggestions(toChips(state.suggestions));
     else hideSuggestions();
     scrollDown(true);
+  }
+
+  /* ───────────── Inline Interview Booking Card ───────────── */
+  let bookingCardSeq = 0;
+  const SUPPORTS_USER_INVALID = CSS.supports("selector(:user-invalid)");
+  const userTimeZone = (() => {
+    try { return Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Jerusalem"; }
+    catch { return "Asia/Jerusalem"; }
+  })();
+
+  function formatSlotLabels(startIso, endIso, hostTz) {
+    const formatPair = (tz) => {
+      if (typeof Temporal !== "undefined" && Temporal.Instant) {
+        const s = Temporal.Instant.from(startIso).toZonedDateTimeISO(tz);
+        const e = Temporal.Instant.from(endIso).toZonedDateTimeISO(tz);
+        const day = s.toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric" });
+        const t1 = s.toLocaleString(undefined, { hour: "numeric", minute: "2-digit" });
+        const t2 = e.toLocaleString(undefined, { hour: "numeric", minute: "2-digit", timeZoneName: "short" });
+        return `${day} · ${t1}–${t2}`;
+      }
+      const s = new Date(startIso);
+      const e = new Date(endIso);
+      const day = new Intl.DateTimeFormat(undefined, { weekday: "short", month: "short", day: "numeric", timeZone: tz }).format(s);
+      const t1 = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit", timeZone: tz }).format(s);
+      const t2 = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit", timeZoneName: "short", timeZone: tz }).format(e);
+      return `${day} · ${t1}–${t2}`;
+    };
+    const primary = formatPair(userTimeZone);
+    const secondary = userTimeZone !== hostTz ? `Israel time: ${formatPair(hostTz)}` : "30 min · Israel time";
+    return { primary, secondary };
+  }
+
+  function syncFieldAria(input, forceShowError = false) {
+    const errorId = input.dataset.error;
+    if (input.validity.valid) {
+      input.classList.remove("user-invalid-fallback");
+    } else if (forceShowError || (!SUPPORTS_USER_INVALID && input.dataset.touched === "1")) {
+      input.classList.add("user-invalid-fallback");
+    }
+    if (!SUPPORTS_USER_INVALID && (forceShowError || input.dataset.touched === "1")) {
+      input.classList.toggle("user-valid-fallback", input.validity.valid);
+    }
+    const invalid = !input.validity.valid && (
+      input.classList.contains("user-invalid-fallback") ||
+      (SUPPORTS_USER_INVALID && input.matches(":user-invalid"))
+    );
+    input.setAttribute("aria-invalid", invalid ? "true" : "false");
+    if (errorId) {
+      const ids = (input.getAttribute("aria-describedby") || "").split(/\s+/).filter((id) => id && id !== errorId);
+      if (invalid) ids.push(errorId);
+      if (ids.length) input.setAttribute("aria-describedby", ids.join(" "));
+      else input.removeAttribute("aria-describedby");
+    }
+  }
+
+  function createBookingCard(msg) {
+    const uid = ++bookingCardSeq;
+    const frag = els.bookingTpl.content.cloneNode(true);
+    const card = frag.querySelector(".booking-card");
+    const toggleBtn = card.querySelector(".booking-card__toggle");
+    const panel = card.querySelector(".booking-card__panel");
+    const panelId = `booking-panel-${uid}`;
+    panel.id = panelId;
+    toggleBtn.setAttribute("aria-controls", panelId);
+
+    const renderConfirmedNotice = (text) => {
+      toggleBtn.hidden = true;
+      panel.hidden = false;
+      panel.replaceChildren();
+      const box = document.createElement("div");
+      box.className = "booking-card__status booking-card__status--success";
+      box.setAttribute("role", "status");
+      box.setAttribute("aria-live", "polite");
+      const strong = document.createElement("strong");
+      strong.textContent = "Almost booked — check your inbox!";
+      const p = document.createElement("div");
+      p.textContent = text;
+      box.append(strong, p);
+      panel.append(box);
+      scrollDown();
+    };
+
+    if (msg.bookingDone) {
+      renderConfirmedNotice(msg.bookingDone);
+      return card;
+    }
+
+    const renderSlots = (data) => {
+      panel.replaceChildren();
+      const slots = Array.isArray(data.slots) ? data.slots : [];
+      const hostTz = data.timezone || "Asia/Jerusalem";
+
+      if (!slots.length) {
+        const empty = document.createElement("div");
+        empty.className = "booking-card__empty";
+        empty.innerHTML =
+          'No open 30-minute interview slots in the next 7 days. Feel free to reach out directly at ' +
+          '<a href="mailto:ronnykraitman@gmail.com">ronnykraitman@gmail.com</a>.';
+        panel.append(empty);
+        scrollDown();
+        return;
+      }
+
+      const form = document.createElement("form");
+      form.className = "booking-card__form";
+      form.method = "POST";
+      form.action = "/api/interview/request";
+      form.noValidate = true;
+
+      const fieldset = document.createElement("fieldset");
+      fieldset.className = "booking-fieldset";
+      const legend = document.createElement("legend");
+      legend.textContent = `Pick one of the next ${slots.length} available slots (30 min):`;
+      fieldset.append(legend);
+
+      const list = document.createElement("div");
+      list.className = "booking-slots";
+
+      slots.forEach((slot, idx) => {
+        const row = document.createElement("div");
+        row.className = "booking-slot";
+        const radioId = `slot-${uid}-${idx}`;
+        const input = document.createElement("input");
+        input.type = "radio";
+        input.name = "slot_token";
+        input.id = radioId;
+        input.value = slot.token;
+        input.required = true;
+        input.className = "visually-hidden";
+
+        const label = document.createElement("label");
+        label.className = "booking-slot__label";
+        label.htmlFor = radioId;
+        const { primary, secondary } = formatSlotLabels(slot.start, slot.end, hostTz);
+        const span1 = document.createElement("span");
+        span1.className = "booking-slot__primary";
+        span1.textContent = primary;
+        const span2 = document.createElement("span");
+        span2.className = "booking-slot__secondary";
+        span2.textContent = secondary;
+        label.append(span1, span2);
+        row.append(input, label);
+        list.append(row);
+      });
+      fieldset.append(list);
+      form.append(fieldset);
+
+      const fields = document.createElement("div");
+      fields.className = "booking-fields";
+      fields.hidden = true;
+
+      const makeField = ({ id, name, labelText, type = "text", required = true, autocomplete, placeholder, errorText, maxLength = 80, minLength, enterkeyhint = "next", identifier = false }) => {
+        const wrap = document.createElement("div");
+        wrap.className = "booking-field";
+        const lbl = document.createElement("label");
+        lbl.htmlFor = id;
+        lbl.textContent = labelText + " ";
+        const tag = document.createElement("span");
+        tag.className = required ? "booking-field__req" : "booking-field__opt";
+        tag.textContent = required ? "*" : "(optional)";
+        if (required) tag.setAttribute("aria-hidden", "true");
+        lbl.append(tag);
+
+        const inp = document.createElement("input");
+        inp.type = type;
+        inp.id = id;
+        inp.name = name;
+        inp.required = required;
+        inp.maxLength = maxLength;
+        if (minLength) inp.minLength = minLength;
+        if (autocomplete) inp.autocomplete = autocomplete;
+        if (placeholder) inp.placeholder = placeholder;
+        inp.setAttribute("enterkeyhint", enterkeyhint);
+        inp.setAttribute("aria-invalid", "false");
+        if (identifier) {
+          inp.setAttribute("autocorrect", "off");
+          inp.setAttribute("autocapitalize", "none");
+          inp.spellcheck = false;
+        }
+
+        wrap.append(lbl, inp);
+        if (errorText) {
+          const errId = `${id}-err`;
+          inp.dataset.error = errId;
+          const err = document.createElement("div");
+          err.id = errId;
+          err.className = "booking-field__error";
+          err.textContent = `Error: ${errorText}`;
+          wrap.append(err);
+        }
+        return { wrap, inp };
+      };
+
+      const fName = makeField({
+        id: `bk-name-${uid}`,
+        name: "name",
+        labelText: "Full name",
+        autocomplete: "name",
+        placeholder: "Agam Cohen",
+        minLength: 2,
+        maxLength: 80,
+        errorText: "Please enter your name (at least 2 characters).",
+      });
+      const fEmail = makeField({
+        id: `bk-email-${uid}`,
+        name: "email",
+        labelText: "Work email",
+        type: "email",
+        autocomplete: "email",
+        placeholder: "agam@company.com",
+        maxLength: 120,
+        identifier: true,
+        errorText: "Enter a valid email address in the format name@company.com.",
+      });
+      const fCompany = makeField({
+        id: `bk-company-${uid}`,
+        name: "company",
+        labelText: "Company",
+        autocomplete: "organization",
+        placeholder: "Acme AI",
+        minLength: 1,
+        maxLength: 80,
+        errorText: "Please enter your company or organization name.",
+      });
+      const fRole = makeField({
+        id: `bk-role-${uid}`,
+        name: "role",
+        labelText: "Role or topic",
+        required: false,
+        placeholder: "Senior AI Engineer intro",
+        maxLength: 160,
+        enterkeyhint: "done",
+      });
+
+      // Hidden honeypot field for bots (hidden from keyboard & assistive tech)
+      const honeypot = document.createElement("input");
+      honeypot.type = "text";
+      honeypot.name = "website";
+      honeypot.className = "booking-honeypot";
+      honeypot.tabIndex = -1;
+      honeypot.setAttribute("aria-hidden", "true");
+      honeypot.autocomplete = "off";
+
+      const submitBtn = document.createElement("button");
+      submitBtn.type = "submit";
+      submitBtn.className = "booking-card__submit";
+      submitBtn.textContent = "Send confirmation email";
+
+      const note = document.createElement("p");
+      note.className = "booking-card__note";
+      note.textContent = "You'll get a one-click email link (valid 30 min) to verify and lock in the slot.";
+
+      fields.append(fName.wrap, fEmail.wrap, fCompany.wrap, fRole.wrap, honeypot, submitBtn, note);
+      form.append(fields);
+
+      const status = document.createElement("div");
+      status.className = "booking-card__status";
+      status.setAttribute("role", "status");
+      status.setAttribute("aria-live", "polite");
+      form.append(status);
+
+      const inputs = [fName.inp, fEmail.inp, fCompany.inp, fRole.inp];
+      inputs.forEach((inp) => {
+        inp.addEventListener("blur", () => {
+          inp.dataset.touched = "1";
+          syncFieldAria(inp);
+        });
+        inp.addEventListener("input", () => {
+          if (inp.getAttribute("aria-invalid") === "true" || inp.dataset.touched === "1") {
+            syncFieldAria(inp);
+          }
+        });
+      });
+
+      list.addEventListener("change", () => {
+        const wasHidden = fields.hidden;
+        fields.hidden = false;
+        status.textContent = "";
+        status.className = "booking-card__status";
+        if (wasHidden) {
+          scrollDown(true);
+          fields.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: "nearest" });
+          if (finePointer.matches) fName.inp.focus({ preventScroll: true });
+        }
+      });
+
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        status.textContent = "";
+        status.className = "booking-card__status";
+
+        const selected = form.querySelector('input[name="slot_token"]:checked');
+        if (!selected) {
+          status.className = "booking-card__status booking-card__status--error";
+          status.textContent = "Error: Please select one of the available time slots first.";
+          list.querySelector("input")?.focus();
+          return;
+        }
+
+        let firstInvalid = null;
+        for (const inp of inputs) {
+          inp.dataset.touched = "1";
+          if (!inp.validity.valid) {
+            syncFieldAria(inp, true);
+            if (!firstInvalid) firstInvalid = inp;
+          } else {
+            syncFieldAria(inp);
+          }
+        }
+        if (firstInvalid) {
+          firstInvalid.focus();
+          return;
+        }
+
+        submitBtn.disabled = true;
+        submitBtn.textContent = "Sending confirmation link…";
+        try {
+          const res = await fetch("/api/interview/request", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              slot_token: selected.value,
+              name: fName.inp.value,
+              email: fEmail.inp.value,
+              company: fCompany.inp.value,
+              role: fRole.inp.value,
+              website: honeypot.value,
+            }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            status.className = "booking-card__status booking-card__status--error";
+            status.textContent = data.error || "Could not send confirmation email. Please try again.";
+            if (res.status === 409) {
+              // Slot was taken; offer quick reload
+              const reload = document.createElement("button");
+              reload.type = "button";
+              reload.className = "booking-card__retry";
+              reload.textContent = "Refresh slots";
+              reload.style.marginTop = "8px";
+              reload.addEventListener("click", loadSlots);
+              status.append(document.createElement("br"), reload);
+            }
+            return;
+          }
+          msg.bookingDone = data.message || "Check your inbox and click the confirmation link within 30 minutes.";
+          save();
+          renderConfirmedNotice(msg.bookingDone);
+        } catch {
+          status.className = "booking-card__status booking-card__status--error";
+          status.textContent = "Network error while sending confirmation email. Please try again.";
+        } finally {
+          submitBtn.disabled = false;
+          submitBtn.textContent = "Send confirmation email";
+        }
+      });
+
+      panel.append(form);
+      scrollDown();
+    };
+
+    const loadSlots = async () => {
+      toggleBtn.hidden = true;
+      toggleBtn.setAttribute("aria-expanded", "true");
+      panel.hidden = false;
+      panel.innerHTML =
+        '<div class="booking-loading" aria-busy="true" aria-label="Loading available slots">' +
+        '<div class="booking-skeleton"></div><div class="booking-skeleton"></div><div class="booking-skeleton"></div>' +
+        "</div>";
+      scrollDown();
+      try {
+        const res = await fetch("/api/interview/slots");
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || "Could not load available slots right now.");
+        renderSlots(data);
+      } catch (err) {
+        panel.replaceChildren();
+        const errBox = document.createElement("div");
+        errBox.className = "booking-card__status booking-card__status--error";
+        errBox.setAttribute("role", "status");
+        errBox.textContent = err.message || "Could not load available slots right now.";
+        const retry = document.createElement("button");
+        retry.type = "button";
+        retry.className = "booking-card__retry";
+        retry.textContent = "Try again";
+        retry.style.marginTop = "10px";
+        retry.addEventListener("click", loadSlots);
+        panel.append(errBox, retry);
+        scrollDown();
+      }
+    };
+
+    toggleBtn.addEventListener("click", loadSlots);
+    if (msg.tool === "booking-open") loadSlots();
+    return card;
   }
 
   /* ───────────── Suggestions: static starters, then LLM-generated follow-ups ───────────── */
@@ -440,6 +839,10 @@
             if (!frame) frame = requestAnimationFrame(paint);
           } else if (ev.type === "tool" && ev.name === "offer_resume_download") {
             bot.tool = "resume";
+          } else if (ev.type === "tool" && ev.name === "offer_interview_booking") {
+            bot.tool = "booking-open";
+          } else if (ev.type === "tool" && ev.name === "suggest_interview_booking") {
+            bot.tool = "booking-suggest";
           } else if (ev.type === "error") {
             bot.error = !bot.content;
             bot.content += (bot.content ? "\n\n" : "") + `⚠️ ${ev.message}`;
@@ -461,6 +864,7 @@
       setStreaming(false);
 
       if (!bot.content && bot.tool === "resume") bot.content = "Here you go — fresh off the build pipeline 👇";
+      if (!bot.content && bot.tool === "booking-open") bot.content = "Happy to chat! Pick one of the available 30-minute slots below 👇";
       if (!bot.content) bot.content = "_(stopped)_";
       state.messages.push(bot);
       save();
@@ -469,8 +873,9 @@
       scrollDown(true);
       // On touch screens, focusing would pop the keyboard over the answer the user is about to read.
       if (finePointer.matches) els.input.focus({ preventScroll: true });
-      // Only a cleanly finished answer gets fresh, context-aware follow-ups.
-      if (!aborted && !bot.error && bot.meta && state.messages.at(-1) === bot) loadSuggestions();
+      // Only a cleanly finished answer without an interview booking card gets follow-up chips.
+      const isBookingCard = bot.tool === "booking-open" || bot.tool === "booking-suggest";
+      if (!aborted && !bot.error && !isBookingCard && bot.meta && state.messages.at(-1) === bot) loadSuggestions();
     }
   }
 
@@ -511,17 +916,18 @@
     if (finePointer.matches) els.input.focus();
   });
 
-  /* ───────────── Intro video modal (avatar click) ───────────── */
-  const introBtn = $("#introBtn");
+  /* ───────────── Intro video modal (avatar + Watch Intro button) ───────────── */
+  const introTriggers = document.querySelectorAll("[data-open-intro]");
   const introModal = $("#introModal");
   const introVideo = $("#introVideo");
-  if (introBtn && introModal && introVideo) {
-    introBtn.addEventListener("click", () => {
+  if (introTriggers.length && introModal && introVideo) {
+    const openIntro = () => {
       if (!finePointer.matches) els.input.blur(); // drop mobile keyboard so the video gets the full viewport
       introModal.showModal();
       introVideo.currentTime = 0;
       introVideo.play().catch(() => {});
-    });
+    };
+    introTriggers.forEach((btn) => btn.addEventListener("click", openIntro));
     introModal.addEventListener("close", () => {
       introVideo.pause();
       introVideo.currentTime = 0;
